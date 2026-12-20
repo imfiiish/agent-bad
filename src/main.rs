@@ -13,9 +13,9 @@ use std::{
 
 use config::Config;
 use gpui::{
-    AnyElement, App, AsyncApp, Bounds, Context, Entity, Focusable, FontWeight, KeyBinding,
-    ScrollHandle, SharedString, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
-    actions, div, prelude::*, px, rgb, rgba, size,
+    AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, Entity, Focusable, FontWeight,
+    KeyBinding, ScrollHandle, SharedString, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowOptions, actions, div, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 use openai::{ChatMessage, OpenAiClient, Usage};
@@ -764,7 +764,10 @@ impl Render for ForgeApp {
         let items: Vec<AnyElement> = if self.transcript.is_empty() {
             vec![self.render_welcome(cx)]
         } else {
-            self.transcript.iter().map(render_transcript_item).collect()
+            self.transcript
+                .iter()
+                .map(|item| render_transcript_item(item, cx))
+                .collect()
         };
 
         let mut root = div()
@@ -1002,7 +1005,7 @@ The shell has access to the machine, so be careful and stay focused on the works
     )
 }
 
-fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
+fn render_transcript_item(item: &TranscriptItem, cx: &mut Context<ForgeApp>) -> AnyElement {
     match &item.kind {
         TranscriptKind::User(text) => div()
             .flex()
@@ -1012,10 +1015,21 @@ fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
             .w_full()
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(FAINT))
-                    .child("You"),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(copy_button(
+                        format!("copy-user-{}", item.id),
+                        text.clone(),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(FAINT))
+                            .child("You"),
+                    ),
             )
             .child(
                 div()
@@ -1039,15 +1053,27 @@ fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap_2()
-                    .child(div().size(px(7.)).rounded_full().bg(rgb(ACCENT)))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
-                            .child("Forge"),
-                    ),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(7.)).rounded_full().bg(rgb(ACCENT)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(MUTED))
+                                    .child("Forge"),
+                            ),
+                    )
+                    .child(copy_button(
+                        format!("copy-assistant-{}", item.id),
+                        text.clone(),
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1057,7 +1083,7 @@ fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
                     .gap_3()
                     .line_height(px(22.))
                     .text_color(rgb(TEXT))
-                    .children(render_rich_text(text)),
+                    .children(render_rich_text(text, item.id, cx)),
             )
             .into_any_element(),
         TranscriptKind::Reasoning(text) => div()
@@ -1073,10 +1099,22 @@ fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
             .py(px(10.))
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(FAINT))
-                    .child("Thinking"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(FAINT))
+                            .child("Thinking"),
+                    )
+                    .child(copy_button(
+                        format!("copy-thinking-{}", item.id),
+                        text.clone(),
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1104,6 +1142,9 @@ fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
                 (false, false) => "done",
             };
             let name_color = if *is_error { RED } else { ACCENT };
+            let copy_tool = output.as_ref().map(|text| {
+                copy_button(format!("copy-tool-{}", item.id), text.clone(), cx)
+            });
             let preview = output.as_ref().map(|text| {
                 let trimmed = text.trim_end();
                 let body = if trimmed.chars().count() > 2400 {
@@ -1170,10 +1211,17 @@ fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
                         )
                         .child(
                             div()
+                                .flex()
                                 .flex_shrink_0()
-                                .text_xs()
-                                .text_color(rgb(status_color))
-                                .child(status_text),
+                                .items_center()
+                                .gap_2()
+                                .when_some(copy_tool, |el, button| el.child(button))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(status_color))
+                                        .child(status_text),
+                                ),
                         ),
                 )
                 .when_some(preview, |el, preview| el.child(preview))
@@ -1182,6 +1230,7 @@ fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
         TranscriptKind::Error(text) => div()
             .w_full()
             .flex()
+            .items_start()
             .gap_2()
             .px(px(14.))
             .py(px(10.))
@@ -1198,7 +1247,12 @@ fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
                     .font_weight(FontWeight::BOLD)
                     .child("!"),
             )
-            .child(div().min_w_0().child(text.clone()))
+            .child(div().flex_1().min_w_0().child(text.clone()))
+            .child(copy_button(
+                format!("copy-error-{}", item.id),
+                text.clone(),
+                cx,
+            ))
             .into_any_element(),
         TranscriptKind::Info(text) => div()
             .flex()
@@ -1218,17 +1272,24 @@ fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
     }
 }
 
-fn render_rich_text(text: &str) -> Vec<AnyElement> {
+fn render_rich_text(text: &str, item_id: u64, cx: &mut Context<ForgeApp>) -> Vec<AnyElement> {
     let mut blocks = Vec::new();
     let mut buffer = String::new();
     let mut in_code = false;
     let mut lang = String::new();
+    let mut code_index = 0usize;
 
     for line in text.lines() {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix("```") {
             if in_code {
-                blocks.push(render_code_block(&buffer, &lang));
+                code_index += 1;
+                blocks.push(render_code_block(
+                    &buffer,
+                    &lang,
+                    format!("copy-code-{item_id}-{code_index}"),
+                    cx,
+                ));
                 buffer.clear();
                 lang.clear();
                 in_code = false;
@@ -1246,7 +1307,13 @@ fn render_rich_text(text: &str) -> Vec<AnyElement> {
         }
     }
     if in_code {
-        blocks.push(render_code_block(&buffer, &lang));
+        code_index += 1;
+        blocks.push(render_code_block(
+            &buffer,
+            &lang,
+            format!("copy-code-{item_id}-{code_index}"),
+            cx,
+        ));
     } else if !buffer.trim().is_empty() {
         blocks.push(render_text_block(&buffer));
     }
@@ -1263,7 +1330,12 @@ fn render_text_block(text: &str) -> AnyElement {
         .into_any_element()
 }
 
-fn render_code_block(code: &str, lang: &str) -> AnyElement {
+fn render_code_block(
+    code: &str,
+    lang: &str,
+    copy_id: String,
+    cx: &mut Context<ForgeApp>,
+) -> AnyElement {
     let code = code.trim_end_matches('\n');
     div()
         .w_full()
@@ -1274,18 +1346,24 @@ fn render_code_block(code: &str, lang: &str) -> AnyElement {
         .border_1()
         .border_color(rgb(BORDER_SOFT))
         .overflow_hidden()
-        .when(!lang.is_empty(), |el| {
-            el.child(
-                div()
-                    .px(px(12.))
-                    .py(px(5.))
-                    .border_b_1()
-                    .border_color(rgb(BORDER_SOFT))
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child(lang.to_string()),
-            )
-        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px(px(12.))
+                .py(px(5.))
+                .border_b_1()
+                .border_color(rgb(BORDER_SOFT))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .when(!lang.is_empty(), |el| el.child(lang.to_string())),
+                )
+                .child(copy_button(copy_id, code.to_string(), cx)),
+        )
         .child(
             div()
                 .p(px(12.))
@@ -1296,6 +1374,31 @@ fn render_code_block(code: &str, lang: &str) -> AnyElement {
                 .child(code.to_string()),
         )
         .into_any_element()
+}
+
+fn copy_button(
+    id: impl Into<gpui::ElementId>,
+    text: String,
+    cx: &mut Context<ForgeApp>,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px(px(8.))
+        .py(px(3.))
+        .rounded_md()
+        .bg(rgb(PANEL_ALT))
+        .border_1()
+        .border_color(rgb(BORDER_SOFT))
+        .text_xs()
+        .text_color(rgb(MUTED))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(BORDER)).text_color(rgb(TEXT)))
+        .active(|style| style.opacity(0.75))
+        .child("Copy")
+        .on_click(cx.listener(move |_this, _event, _window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        }))
 }
 
 fn header_button(id: &'static str, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {

@@ -42,6 +42,7 @@ cargo run --release
   - `run_command` — non-interactive shell command execution with timeout, process-group kill, and output truncation
 - **Workspace sandboxing for file tools** — paths are resolved relative to the workspace root; `..` traversal, absolute paths outside the workspace, and symlink escapes are rejected.
 - **Cancel / New chat** — stop an in-flight agent run (`Stop` button or `Esc`); commands running at cancel time are killed.
+- **Copy / paste** — `Ctrl/Cmd+C`, `Ctrl/Cmd+V`, `Ctrl/Cmd+X`, and `Ctrl/Cmd+A` work in every text field, and transcript items (messages, reasoning, code blocks, tool output, errors) have one-click **Copy** buttons.
 - **Persistent settings** — saved to `~/.config/forge/config.json` (mode `0600` on Unix) and overridable by environment variables.
 - **Markdown-ish rendering** — fenced code blocks in assistant responses are rendered in a monospace code block.
 - **ANSI-safe command output** — terminal escape sequences are stripped before returning output to the UI and the model.
