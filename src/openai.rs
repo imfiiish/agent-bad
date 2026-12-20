@@ -8,6 +8,10 @@ pub struct ChatMessage {
     pub role: String,
     #[serde(default, deserialize_with = "deserialize_content")]
     pub content: Option<String>,
+    /// Chain-of-thought returned by DeepSeek thinking models. DeepSeek requires
+    /// this to be echoed back on assistant messages when tools are supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -19,6 +23,7 @@ impl ChatMessage {
         Self {
             role: "system".into(),
             content: Some(content.into()),
+            reasoning_content: None,
             tool_calls: None,
             tool_call_id: None,
         }
@@ -28,12 +33,17 @@ impl ChatMessage {
         Self {
             role: "user".into(),
             content: Some(content.into()),
+            reasoning_content: None,
             tool_calls: None,
             tool_call_id: None,
         }
     }
 
-    pub fn assistant(content: Option<String>, tool_calls: Vec<ToolCall>) -> Self {
+    pub fn assistant(
+        content: Option<String>,
+        reasoning_content: Option<String>,
+        tool_calls: Vec<ToolCall>,
+    ) -> Self {
         let tool_calls = if tool_calls.is_empty() {
             None
         } else {
@@ -42,6 +52,7 @@ impl ChatMessage {
         Self {
             role: "assistant".into(),
             content,
+            reasoning_content: reasoning_content.filter(|text| !text.is_empty()),
             tool_calls,
             tool_call_id: None,
         }
@@ -51,6 +62,7 @@ impl ChatMessage {
         Self {
             role: "tool".into(),
             content: Some(content.into()),
+            reasoning_content: None,
             tool_calls: None,
             tool_call_id: Some(call_id.into()),
         }
@@ -128,6 +140,8 @@ pub struct Usage {
 #[derive(Debug)]
 pub struct ChatCompletionResult {
     pub content: Option<String>,
+    /// Present for DeepSeek thinking models (and compatible providers).
+    pub reasoning_content: Option<String>,
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: Option<String>,
     pub usage: Option<Usage>,
@@ -152,8 +166,25 @@ struct Choice {
 struct ResponseMessage {
     #[serde(default, deserialize_with = "deserialize_content")]
     content: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_reasoning_content")]
+    reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<ToolCall>>,
+}
+
+fn deserialize_reasoning_content<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(match value {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(s),
+        Some(other) => Some(other.to_string()),
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -251,6 +282,7 @@ impl OpenAiClient {
             .context("API returned no choices")?;
 
         let content = choice.message.content.filter(|s| !s.trim().is_empty());
+        let reasoning_content = choice.message.reasoning_content;
         let mut tool_calls = choice.message.tool_calls.unwrap_or_default();
         for (index, call) in tool_calls.iter_mut().enumerate() {
             if call.id.trim().is_empty() {
@@ -260,6 +292,7 @@ impl OpenAiClient {
 
         Ok(ChatCompletionResult {
             content,
+            reasoning_content,
             tool_calls,
             finish_reason: choice.finish_reason,
             usage: parsed.usage,
@@ -357,6 +390,57 @@ mod tests {
         assert_eq!(
             chat_completions_endpoint("https://host/v1/chat/completions"),
             "https://host/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn deepseek_reasoning_content_round_trips() {
+        let raw = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Answer",
+                    "reasoning_content": "Let me think",
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": "{\"path\":\"Cargo.toml\"}"}
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        });
+        let parsed: ChatResponse = serde_json::from_value(raw).unwrap();
+        let message = parsed.choices.into_iter().next().unwrap().message;
+        assert_eq!(message.reasoning_content.as_deref(), Some("Let me think"));
+
+        let assistant = ChatMessage::assistant(
+            message.content,
+            message.reasoning_content,
+            message.tool_calls.unwrap(),
+        );
+        let serialized = serde_json::to_value(&assistant).unwrap();
+        assert_eq!(serialized["reasoning_content"], "Let me think");
+        assert_eq!(serialized["role"], "assistant");
+
+        let no_thinking =
+            serde_json::to_value(ChatMessage::assistant(Some("hi".into()), None, vec![])).unwrap();
+        assert!(no_thinking.get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn endpoint_normalization_deepseek() {
+        assert_eq!(
+            chat_completions_endpoint("https://api.deepseek.com"),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_completions_endpoint("https://api.deepseek.com/v1"),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_completions_endpoint("https://api.deepseek.com/chat/completions"),
+            "https://api.deepseek.com/chat/completions"
         );
     }
 

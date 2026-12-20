@@ -63,6 +63,7 @@ const MONO_FONT: &str = "Noto Sans Mono";
 enum TranscriptKind {
     User(String),
     Assistant(String),
+    Reasoning(String),
     Tool {
         name: String,
         summary: String,
@@ -884,19 +885,25 @@ async fn run_agent_loop(
         }
 
         let assistant_content = completion.content;
+        let reasoning_content = completion.reasoning_content;
         let tool_calls = completion.tool_calls;
         messages.push(ChatMessage::assistant(
             assistant_content.clone(),
+            reasoning_content.clone(),
             tool_calls.clone(),
         ));
         let history_snapshot = messages[1..].to_vec();
         let ui_content = assistant_content.clone();
+        let ui_reasoning = reasoning_content;
         let ui_calls = tool_calls.clone();
 
         let tool_item_ids = this
             .update(cx, |app, cx| {
                 app.history = history_snapshot;
                 let mut ids = Vec::new();
+                if let Some(reasoning) = ui_reasoning {
+                    app.push_item(TranscriptKind::Reasoning(reasoning));
+                }
                 if let Some(content) = ui_content {
                     app.push_item(TranscriptKind::Assistant(content));
                 }
@@ -1051,6 +1058,33 @@ fn render_transcript_item(item: &TranscriptItem) -> AnyElement {
                     .line_height(px(22.))
                     .text_color(rgb(TEXT))
                     .children(render_rich_text(text)),
+            )
+            .into_any_element(),
+        TranscriptKind::Reasoning(text) => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded_lg()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(BORDER_SOFT))
+            .px(px(12.))
+            .py(px(10.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(FAINT))
+                    .child("Thinking"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_sm()
+                    .line_height(px(20.))
+                    .text_color(rgb(MUTED))
+                    .child(text.clone()),
             )
             .into_any_element(),
         TranscriptKind::Tool {

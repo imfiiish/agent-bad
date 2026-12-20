@@ -21,18 +21,38 @@ pub struct Config {
     pub command_timeout_secs: u64,
 }
 
+fn env_nonempty(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|value| !value.trim().is_empty())
+}
+
+fn default_base_url() -> String {
+    env_nonempty("OPENAI_BASE_URL")
+        .or_else(|| env_nonempty("DEEPSEEK_BASE_URL"))
+        .unwrap_or_else(|| "https://api.openai.com/v1".to_string())
+}
+
+fn is_deepseek_base_url(base_url: &str) -> bool {
+    base_url.to_ascii_lowercase().contains("deepseek.com")
+}
+
 impl Default for Config {
     fn default() -> Self {
+        let base_url = default_base_url();
+        let model = env_nonempty("OPENAI_MODEL")
+            .or_else(|| env_nonempty("DEEPSEEK_MODEL"))
+            .unwrap_or_else(|| {
+                if is_deepseek_base_url(&base_url) {
+                    "deepseek-flash".to_string()
+                } else {
+                    "gpt-4o-mini".to_string()
+                }
+            });
         Self {
-            base_url: env::var("OPENAI_BASE_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "https://api.openai.com/v1".to_string()),
-            api_key: env::var("OPENAI_API_KEY").unwrap_or_default(),
-            model: env::var("OPENAI_MODEL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "gpt-4o-mini".to_string()),
+            base_url,
+            api_key: env_nonempty("OPENAI_API_KEY")
+                .or_else(|| env_nonempty("DEEPSEEK_API_KEY"))
+                .unwrap_or_default(),
+            model,
             workspace: env::current_dir()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| ".".to_string()),
@@ -61,18 +81,24 @@ impl Config {
             }
         }
 
-        if let Ok(v) = env::var("OPENAI_BASE_URL")
-            && !v.trim().is_empty()
-        {
+        if let Some(v) = env_nonempty("OPENAI_BASE_URL") {
+            config.base_url = v;
+        } else if let Some(v) = env_nonempty("DEEPSEEK_BASE_URL") {
             config.base_url = v;
         }
         if let Ok(v) = env::var("OPENAI_API_KEY") {
             config.api_key = v;
+        } else if let Ok(v) = env::var("DEEPSEEK_API_KEY") {
+            config.api_key = v;
         }
-        if let Ok(v) = env::var("OPENAI_MODEL")
-            && !v.trim().is_empty()
-        {
+        if let Some(v) = env_nonempty("OPENAI_MODEL") {
             config.model = v;
+        } else if let Some(v) = env_nonempty("DEEPSEEK_MODEL") {
+            config.model = v;
+        } else if !config_path().map(|path| path.exists()).unwrap_or(false)
+            && is_deepseek_base_url(&config.base_url)
+        {
+            config.model = "deepseek-flash".to_string();
         }
         if let Ok(v) = env::var("FORGE_WORKSPACE")
             && !v.trim().is_empty()

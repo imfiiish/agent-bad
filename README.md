@@ -16,10 +16,22 @@ export FORGE_WORKSPACE="/path/to/your/project"        # optional
 cargo run --release
 ```
 
+### DeepSeek
+
+Forge also works directly with the [DeepSeek API](https://api-docs.deepseek.com/):
+
+```bash
+export DEEPSEEK_API_KEY="sk-..."
+export DEEPSEEK_BASE_URL="https://api.deepseek.com"   # optional
+export DEEPSEEK_MODEL="deepseek-flash"                # optional (or deepseek-v4-pro)
+cargo run --release
+```
+
 ## Features
 
 - **Native GPUI desktop UI** — dark chat transcript, tool-call cards, auto-scrolling transcript, token counter, and a settings modal.
-- **OpenAI API compatible** — standard `POST /chat/completions` request format with `messages`, `tools`, `tool_choice: "auto"`, and `tool` role results. Works with OpenAI, Azure OpenAI gateways, Ollama, vLLM, LM Studio, OpenRouter, DeepSeek, and other compatible servers.
+- **OpenAI API compatible** — standard `POST /chat/completions` request format with `messages`, `tools`, `tool_choice: "auto"`, and `tool` role results. Works with OpenAI, Azure OpenAI gateways, Ollama, vLLM, LM Studio, OpenRouter, and other compatible servers.
+- **DeepSeek thinking mode** — preserves `reasoning_content` across assistant/tool turns (required by DeepSeek when tools are supplied), renders the chain of thought in the transcript, and accepts `DEEPSEEK_*` environment variables.
 - **Autonomous coding loop** — the model can inspect files, edit code, run commands, and continue until the task is done (up to 25 model turns per prompt).
 - **Built-in tools**
   - `list_files` — list files/directories (optionally recursive)
@@ -40,9 +52,9 @@ The settings dialog (header → **Settings**, or `Esc` to close) edits:
 
 | Field | Environment override | Default |
 | --- | --- | --- |
-| API base URL | `OPENAI_BASE_URL` | `https://api.openai.com/v1` |
-| API key | `OPENAI_API_KEY` | _(empty; allowed for local servers)_ |
-| Model | `OPENAI_MODEL` | `gpt-4o-mini` |
+| API base URL | `OPENAI_BASE_URL`, `DEEPSEEK_BASE_URL` | `https://api.openai.com/v1` |
+| API key | `OPENAI_API_KEY`, `DEEPSEEK_API_KEY` | _(empty; allowed for local servers)_ |
+| Model | `OPENAI_MODEL`, `DEEPSEEK_MODEL` | `gpt-4o-mini` (`deepseek-flash` when the base URL is DeepSeek) |
 | Workspace path | `FORGE_WORKSPACE` | current directory |
 
 A base URL can be given as either a root (`https://api.openai.com`), a versioned base (`https://api.openai.com/v1`), or a full endpoint (`.../chat/completions`); Forge normalizes it to `/v1/chat/completions` when needed.
