@@ -1,0 +1,21 @@
+[package]
+name = "forge"
+version = "0.1.0"
+edition = "2024"
+description = "A desktop coding agent built with Rust and GPUI, compatible with the OpenAI API"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11", "font-kit"] }
+reqwest = { version = "0.13", default-features = true, features = ["blocking", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+unicode-segmentation = "1"
+libc = "0.2"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
