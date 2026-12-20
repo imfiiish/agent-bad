@@ -8,7 +8,9 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
+    time::Duration,
 };
 
 use config::Config;
@@ -18,7 +20,7 @@ use gpui::{
     WindowOptions, actions, div, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
-use openai::{ChatMessage, OpenAiClient, Usage};
+use openai::{ChatCompletionResult, ChatMessage, OpenAiClient, StreamDelta, Usage};
 use text_input::TextInput;
 use tools::{ToolOutcome, tool_definitions, tool_summary};
 
@@ -155,6 +157,39 @@ impl ForgeApp {
         {
             *slot = Some(output);
             *err = is_error;
+        }
+    }
+
+    fn append_stream_text(&mut self, id: &mut Option<u64>, text: &str, reasoning: bool) {
+        let item_id = match *id {
+            Some(id) => id,
+            None => {
+                let kind = if reasoning {
+                    TranscriptKind::Reasoning(String::new())
+                } else {
+                    TranscriptKind::Assistant(String::new())
+                };
+                let new_id = self.push_item(kind);
+                *id = Some(new_id);
+                new_id
+            }
+        };
+        if let Some(item) = self.transcript.iter_mut().find(|item| item.id == item_id) {
+            match (&mut item.kind, reasoning) {
+                (TranscriptKind::Reasoning(slot), true) => slot.push_str(text),
+                (TranscriptKind::Assistant(slot), false) => slot.push_str(text),
+                _ => {}
+            }
+        }
+    }
+
+    fn set_stream_text(&mut self, id: u64, text: String, reasoning: bool) {
+        if let Some(item) = self.transcript.iter_mut().find(|item| item.id == id) {
+            match (&mut item.kind, reasoning) {
+                (TranscriptKind::Reasoning(slot), true) => *slot = text,
+                (TranscriptKind::Assistant(slot), false) => *slot = text,
+                _ => {}
+            }
         }
     }
 
@@ -811,6 +846,11 @@ impl Render for ForgeApp {
     }
 }
 
+enum StreamMessage {
+    Delta(StreamDelta),
+    Done(anyhow::Result<ChatCompletionResult>),
+}
+
 async fn run_agent_loop(
     this: WeakEntity<ForgeApp>,
     cx: &mut AsyncApp,
@@ -855,11 +895,79 @@ async fn run_agent_loop(
         let req_messages = messages.clone();
         let req_tools = tool_defs.clone();
         let req_client = client.clone();
-        let result = cx
-            .background_spawn(async move {
-                req_client.chat_completion(&model, &req_messages, &req_tools)
-            })
-            .await;
+        let cancel_request = cancel.clone();
+        let (stream_tx, stream_rx) = mpsc::channel::<StreamMessage>();
+        std::thread::spawn(move || {
+            let result =
+                req_client.chat_completion_stream(&model, &req_messages, &req_tools, |delta| {
+                    if cancel_request.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    stream_tx.send(StreamMessage::Delta(delta)).is_ok()
+                });
+            let _ = stream_tx.send(StreamMessage::Done(result));
+        });
+
+        let mut streamed_reasoning_id = None;
+        let mut streamed_content_id = None;
+        let result = loop {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            let mut pending_reasoning = String::new();
+            let mut pending_content = String::new();
+            let mut finished: Option<anyhow::Result<ChatCompletionResult>> = None;
+            loop {
+                match stream_rx.try_recv() {
+                    Ok(StreamMessage::Delta(delta)) => {
+                        if let Some(reasoning) = delta.reasoning_content
+                            && !reasoning.is_empty()
+                        {
+                            pending_reasoning.push_str(&reasoning);
+                        }
+                        if let Some(content) = delta.content
+                            && !content.is_empty()
+                        {
+                            pending_content.push_str(&content);
+                        }
+                    }
+                    Ok(StreamMessage::Done(result)) => {
+                        finished = Some(result);
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        finished = Some(Err(anyhow::anyhow!(
+                            "Streaming response ended unexpectedly"
+                        )));
+                        break;
+                    }
+                }
+            }
+            if !pending_reasoning.is_empty() || !pending_content.is_empty() {
+                let _ = this.update(cx, |app, cx| {
+                    if !pending_reasoning.is_empty() {
+                        app.append_stream_text(
+                            &mut streamed_reasoning_id,
+                            &pending_reasoning,
+                            true,
+                        );
+                    }
+                    if !pending_content.is_empty() {
+                        app.append_stream_text(&mut streamed_content_id, &pending_content, false);
+                    }
+                    app.status = "Streaming…".into();
+                    app.scroll.scroll_to_bottom();
+                    cx.notify();
+                });
+            }
+            if let Some(result) = finished {
+                break result;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(20))
+                .await;
+        };
 
         if cancel.load(Ordering::SeqCst) {
             return;
@@ -905,10 +1013,18 @@ async fn run_agent_loop(
                 app.history = history_snapshot;
                 let mut ids = Vec::new();
                 if let Some(reasoning) = ui_reasoning {
-                    app.push_item(TranscriptKind::Reasoning(reasoning));
+                    if let Some(id) = streamed_reasoning_id {
+                        app.set_stream_text(id, reasoning, true);
+                    } else {
+                        app.push_item(TranscriptKind::Reasoning(reasoning));
+                    }
                 }
                 if let Some(content) = ui_content {
-                    app.push_item(TranscriptKind::Assistant(content));
+                    if let Some(id) = streamed_content_id {
+                        app.set_stream_text(id, content, false);
+                    } else {
+                        app.push_item(TranscriptKind::Assistant(content));
+                    }
                 }
                 for call in &ui_calls {
                     let summary = tool_summary(&call.function.name, &call.function.arguments);
@@ -1142,9 +1258,9 @@ fn render_transcript_item(item: &TranscriptItem, cx: &mut Context<ForgeApp>) -> 
                 (false, false) => "done",
             };
             let name_color = if *is_error { RED } else { ACCENT };
-            let copy_tool = output.as_ref().map(|text| {
-                copy_button(format!("copy-tool-{}", item.id), text.clone(), cx)
-            });
+            let copy_tool = output
+                .as_ref()
+                .map(|text| copy_button(format!("copy-tool-{}", item.id), text.clone(), cx));
             let preview = output.as_ref().map(|text| {
                 let trimmed = text.trim_end();
                 let body = if trimmed.chars().count() > 2400 {

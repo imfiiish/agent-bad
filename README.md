@@ -29,7 +29,7 @@ cargo run --release
 
 ## Features
 
-- **Native GPUI desktop UI** — dark chat transcript, tool-call cards, auto-scrolling transcript, token counter, and a settings modal.
+- **Native GPUI desktop UI** — dark chat transcript, streamed assistant/reasoning output, tool-call cards, auto-scrolling transcript, token counter, and a settings modal.
 - **OpenAI API compatible** — standard `POST /chat/completions` request format with `messages`, `tools`, `tool_choice: "auto"`, and `tool` role results. Works with OpenAI, Azure OpenAI gateways, Ollama, vLLM, LM Studio, OpenRouter, and other compatible servers.
 - **DeepSeek thinking mode** — preserves `reasoning_content` across assistant/tool turns (required by DeepSeek when tools are supplied), renders the chain of thought in the transcript, and accepts `DEEPSEEK_*` environment variables.
 - **Autonomous coding loop** — the model can inspect files, edit code, run commands, and continue until the task is done (up to 25 model turns per prompt).
@@ -102,7 +102,7 @@ For scripted smoke tests you can set `FORGE_AUTO_PROMPT="..."` when launching; F
 
 ## Notes and limits
 
-- Requests use non-streaming Chat Completions with tool calling for maximum compatibility across OpenAI-compatible providers.
+- Requests use streaming Chat Completions (`stream: true` with SSE) so assistant text and reasoning appear incrementally. If a compatible server ignores streaming and returns a normal JSON response, Forge still accepts it.
 - Dialog-based agent actions are not sandboxed at the OS level: `run_command` executes a real shell in the workspace, so review command output and be careful about what you ask the agent to run.
 - The composer is a single-line input (pasted newlines are converted to spaces).
 
